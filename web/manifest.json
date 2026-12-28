@@ -1,0 +1,9 @@
+{
+  "name": "Onslaught",
+  "short_name": "Onslaught",
+  "display": "fullscreen",
+  "orientation": "portrait",
+  "background_color": "#0b0d14",
+  "theme_color": "#0b0d14",
+  "start_url": "."
+}
