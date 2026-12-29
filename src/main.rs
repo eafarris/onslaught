@@ -177,6 +177,40 @@ fn x_free(walls: &[Wall], x: f32, y: f32, r: f32) -> bool {
     })
 }
 
+/// Is there solid concrete between a and b? (Checks where the line between
+/// them crosses each wall's top and bottom faces.)
+fn walled_off(walls: &[Wall], a: Vec2, b: Vec2) -> bool {
+    walls.iter().any(|w| {
+        [w.y, w.y + w.len].iter().any(|&fy| {
+            if (a.y - fy) * (b.y - fy) >= 0.0 {
+                return false; // same side of this face
+            }
+            let t = (fy - a.y) / (b.y - a.y);
+            w.solid_at(a.x + (b.x - a.x) * t)
+        })
+    })
+}
+
+/// Score display: exact below 1000, then two decimals with trailing zeros
+/// dropped: 1.25K, 5.3M, 1.11B.
+fn fmt_score(v: u64) -> String {
+    if v < 1000 {
+        return v.to_string();
+    }
+    let units = ["K", "M", "B", "T", "Q"];
+    let mut x = v as f64;
+    let mut u = 0;
+    x /= 1000.0;
+    // move up a unit when rounding to 2 decimals would show 1000
+    while (x * 100.0).round() / 100.0 >= 1000.0 && u < units.len() - 1 {
+        x /= 1000.0;
+        u += 1;
+    }
+    let s = format!("{:.2}", x);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    format!("{s}{}", units[u])
+}
+
 /// Compact number: 12,345 / 123.4K / 1.23M
 fn fmt_num(v: f64) -> String {
     let v = v.max(0.0);
@@ -1776,6 +1810,7 @@ impl Game {
 
     fn update_missiles(&mut self, dt: f32) {
         let mut booms: Vec<(Vec2, f32, f32)> = vec![];
+        let mut fizzles: Vec<Vec2> = vec![];
         for m in &mut self.missiles {
             m.life -= dt;
             if let Some(t) = self.enemies.iter().find(|e| e.id == m.target && e.hp > 0.0) {
@@ -1790,7 +1825,11 @@ impl Game {
                 .enemies
                 .iter()
                 .any(|e| e.hp > 0.0 && m.pos.distance_squared(e.pos) < (e.r + 6.0).powi(2));
-            if contact || m.life <= 0.0 || m.pos.y < 70.0 {
+            if self.walls.iter().any(|w| w.spans(m.pos.y, 0.0) && w.solid_at(m.pos.x)) {
+                // flew into concrete: it fizzles harmlessly against the wall
+                fizzles.push(m.pos);
+                m.life = -1.0;
+            } else if contact || m.life <= 0.0 || m.pos.y < 70.0 {
                 booms.push((m.pos, m.radius, m.dmg));
                 m.life = -1.0;
             }
@@ -1806,10 +1845,13 @@ impl Game {
             }
         }
         self.missiles.retain(|m| m.life > 0.0);
+        for pos in fizzles {
+            self.burst(pos, CONCRETE, 8, 160.0);
+        }
         for (pos, radius, dmg) in booms {
             for e in &mut self.enemies {
                 let d2 = pos.distance_squared(e.pos);
-                if d2 < (radius + e.r).powi(2) {
+                if d2 < (radius + e.r).powi(2) && !walled_off(&self.walls, pos, e.pos) {
                     e.hp -= dmg;
                     e.flash = 0.06;
                 }
@@ -2125,7 +2167,7 @@ impl Game {
         let dim = Color::new(1.0, 1.0, 1.0, 0.75);
         draw_rectangle(0.0, 0.0, W, 62.0, Color::new(0.0, 0.0, 0.0, 0.5));
         self.text(&format!("LV {}", self.level), 16.0, 40.0, 30.0, WHITE, false);
-        self.text(&format!("{}", self.score), W / 2.0, 40.0, 32.0, GOLD, true);
+        self.text(&fmt_score(self.score), W / 2.0, 40.0, 32.0, GOLD, true);
         self.text(
             &format!("GUN {}  RATE {:.1}", self.weapon, self.rate),
             W - 16.0 - measure_text("GUN 6  RATE 12.0", None, 20, 1.0).width,
@@ -2195,8 +2237,8 @@ impl Game {
                 ],
             ),
             State::Over(_) => {
-                let score = format!("Score {}", self.score);
-                let best = format!("Best {}", self.best);
+                let score = format!("Score {}", fmt_score(self.score));
+                let best = format!("Best {}", fmt_score(self.best));
                 let lvl = format!("Reached level {}", self.level);
                 panel(
                     self,
@@ -2351,5 +2393,25 @@ async fn main() {
         game.update(dt);
         game.draw();
         next_frame().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fmt_score;
+
+    #[test]
+    fn score_format() {
+        assert_eq!(fmt_score(0), "0");
+        assert_eq!(fmt_score(999), "999");
+        assert_eq!(fmt_score(1000), "1K");
+        assert_eq!(fmt_score(1250), "1.25K");
+        assert_eq!(fmt_score(1255), "1.25K"); // f64 rounding of 1.255
+        assert_eq!(fmt_score(12_340), "12.34K");
+        assert_eq!(fmt_score(999_994), "999.99K");
+        assert_eq!(fmt_score(999_999), "1M");
+        assert_eq!(fmt_score(5_300_000), "5.3M");
+        assert_eq!(fmt_score(1_110_000_000), "1.11B");
+        assert_eq!(fmt_score(5_000_000_000), "5B");
     }
 }
