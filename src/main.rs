@@ -142,6 +142,7 @@ struct Wall {
     entered_slim: bool,
     slim_left: f32, // soldiers this wall will still scrape off the squad
     slim_rate: f32,
+    slim_floor: i32, // squeezing never takes the squad below this
 }
 
 impl Wall {
@@ -722,7 +723,7 @@ impl Game {
                 max_add: self.gate_max(op),
             });
         }
-        self.walls.push(Wall { y, len, gaps: vec![(gap_x, gap_hw)], entered: false, gap_idx: 0, maze: false, strip_acc: 0.0, entered_slim: false, slim_left: 0.0, slim_rate: 0.0 });
+        self.walls.push(Wall { y, len, gaps: vec![(gap_x, gap_hw)], entered: false, gap_idx: 0, maze: false, strip_acc: 0.0, entered_slim: false, slim_left: 0.0, slim_rate: 0.0, slim_floor: 0 });
         let clear = len / WORLD_SPEED + 1.0;
         self.gate_cd = self.gate_cd.max(clear);
         self.crate_cd = self.crate_cd.max(clear * 0.6);
@@ -750,7 +751,7 @@ impl Game {
                 left = !left;
                 vec![(c, hw)]
             };
-            self.walls.push(Wall { y, len, gaps, entered: false, gap_idx: 0, maze: true, strip_acc: 0.0, entered_slim: false, slim_left: 0.0, slim_rate: 0.0 });
+            self.walls.push(Wall { y, len, gaps, entered: false, gap_idx: 0, maze: true, strip_acc: 0.0, entered_slim: false, slim_left: 0.0, slim_rate: 0.0, slim_floor: 0 });
             y -= len + spacing;
         }
         let clear = (-y) / WORLD_SPEED + 1.0;
@@ -1037,10 +1038,16 @@ impl Game {
                 let sq = self.squad;
                 let loss = if sq > floor { (sq as f32 * pct).min((sq - floor) as f32) } else { 0.0 };
                 w.slim_left = loss;
+                w.slim_floor = floor;
                 w.slim_rate = loss / (w.len / WORLD_SPEED * 0.7).max(0.4);
             }
+            // hold the floor even if enemies thin the squad mid-wall
+            let room = (self.squad - w.slim_floor).max(0) as f32 - self.slim_acc;
+            if w.slim_left > 0.0 && room <= 0.0 {
+                w.slim_left = 0.0;
+            }
             if w.slim_left > 0.0 && self.state == State::Playing {
-                let take = (w.slim_rate * dt).min(w.slim_left);
+                let take = (w.slim_rate * dt).min(w.slim_left).min(room);
                 w.slim_left -= take;
                 self.slim_acc += take;
                 let n = self.slim_acc.floor() as i32;
