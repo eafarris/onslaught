@@ -637,8 +637,17 @@ impl Game {
         let r = if self.level == 1 && self.level_t < 20.0 && !hostile { gen_range(0.45, 1.0) } else { gen_range(0.0, 1.0) };
         let l = self.level as i32;
         let s = self.squad as f32;
-        if !hostile && r < 0.14 {
-            GateOp::Mul(if l >= 3 && gen_range(0.0, 1.0) < 0.3 { 3 } else { 2 })
+        // Multipliers: very rare once the army passes 1000, and never offered
+        // if taking one would push the squad past the cap.
+        let mut m = if l >= 3 && gen_range(0.0, 1.0) < 0.3 { 3 } else { 2 };
+        if self.squad * m > MAX_SQUAD {
+            m = 2;
+        }
+        let mul_ok = self.squad * m <= MAX_SQUAD && (self.squad <= 1000 || gen_range(0.0, 1.0) < 0.1);
+        if !hostile && r < 0.14 && mul_ok {
+            GateOp::Mul(m)
+        } else if !hostile && r < 0.14 {
+            GateOp::Add((gen_range(3, 6 + 3 * l) as f32 + s * gen_range(0.1, 0.3)).round())
         } else if hostile || r < 0.45 {
             GateOp::Add(-(gen_range(2, 4 + 3 * l) as f32 + s * gen_range(0.08, 0.25)).round())
         } else {
