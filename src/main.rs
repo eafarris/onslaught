@@ -139,10 +139,6 @@ struct Wall {
     gap_idx: usize, // the gap the squad committed to
     maze: bool,
     strip_acc: f32, // enemies owed to the concrete for overcrowding a gap
-    entered_slim: bool,
-    slim_left: f32, // soldiers this wall will still scrape off the squad
-    slim_rate: f32,
-    slim_floor: i32, // squeezing never takes the squad below this
 }
 
 impl Wall {
@@ -723,7 +719,7 @@ impl Game {
                 max_add: self.gate_max(op),
             });
         }
-        self.walls.push(Wall { y, len, gaps: vec![(gap_x, gap_hw)], entered: false, gap_idx: 0, maze: false, strip_acc: 0.0, entered_slim: false, slim_left: 0.0, slim_rate: 0.0, slim_floor: 0 });
+        self.walls.push(Wall { y, len, gaps: vec![(gap_x, gap_hw)], entered: false, gap_idx: 0, maze: false, strip_acc: 0.0 });
         let clear = len / WORLD_SPEED + 1.0;
         self.gate_cd = self.gate_cd.max(clear);
         self.crate_cd = self.crate_cd.max(clear * 0.6);
@@ -751,7 +747,7 @@ impl Game {
                 left = !left;
                 vec![(c, hw)]
             };
-            self.walls.push(Wall { y, len, gaps, entered: false, gap_idx: 0, maze: true, strip_acc: 0.0, entered_slim: false, slim_left: 0.0, slim_rate: 0.0, slim_floor: 0 });
+            self.walls.push(Wall { y, len, gaps, entered: false, gap_idx: 0, maze: true, strip_acc: 0.0 });
             y -= len + spacing;
         }
         let clear = (-y) / WORLD_SPEED + 1.0;
@@ -1026,31 +1022,15 @@ impl Game {
                     self.shake = 12.0;
                 }
             }
-            // Slimming: squeezing through costs a slice of the army, decided on
-            // entry and scraped off over the wall's length. A typical opening
-            // takes up to 10% but lets 300 through untouched; a small one
-            // (under 140 wide) takes up to 15% and lets 200 through.
-            let w = &mut self.walls[i];
-            if !w.entered_slim {
-                w.entered_slim = true;
-                let gap_hw = w.gaps[w.gap_idx].1;
-                let (pct, floor) = if gap_hw < SMALL_GAP_HW { (0.15, 200) } else { (0.10, 300) };
-                let sq = self.squad;
-                let loss = if sq > floor { (sq as f32 * pct).min((sq - floor) as f32) } else { 0.0 };
-                w.slim_left = loss;
-                w.slim_floor = floor;
-                w.slim_rate = loss / (w.len / WORLD_SPEED * 0.7).max(0.4);
-            }
-            // hold the floor even if enemies thin the squad mid-wall
-            let room = (self.squad - w.slim_floor).max(0) as f32 - self.slim_acc;
-            if w.slim_left > 0.0 && room <= 0.0 {
-                w.slim_left = 0.0;
-            }
-            if w.slim_left > 0.0 && self.state == State::Playing {
-                let take = (w.slim_rate * dt).min(w.slim_left).min(room);
-                w.slim_left -= take;
-                self.slim_acc += take;
-                let n = self.slim_acc.floor() as i32;
+            // Slimming: a gap only holds so many; the excess gets scraped off
+            // (60% of the excess per second inside the wall). Never below the
+            // floor: 300 for a typical opening, 200 for a small one.
+            let gap_hw = self.walls[i].gaps[self.walls[i].gap_idx].1;
+            let floor = if gap_hw < SMALL_GAP_HW { 200 } else { 300 };
+            let cap = (2.2 * ((gap_hw - 14.0) / 9.0).max(1.0).powi(2)).max(floor as f32);
+            if self.squad as f32 > cap && self.state == State::Playing {
+                self.slim_acc += (self.squad as f32 - cap) * 0.6 * dt;
+                let n = (self.slim_acc.floor() as i32).min(self.squad - floor);
                 if n > 0 {
                     self.slim_acc -= n as f32;
                     self.squad -= n;
@@ -1059,6 +1039,8 @@ impl Game {
                     let side = if gen_range(0, 2) == 0 { lo } else { hi };
                     self.burst(vec2(side, SQUAD_Y - gen_range(0.0, 30.0)), SOLDIER, n.min(6) as usize, 150.0);
                 }
+            } else {
+                self.slim_acc = 0.0;
             }
         }
         self.slim_t -= dt;
