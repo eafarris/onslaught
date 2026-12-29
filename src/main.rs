@@ -136,6 +136,7 @@ struct Wall {
     entered: bool,
     gap_idx: usize, // the gap the squad committed to
     maze: bool,
+    strip_acc: f32, // enemies owed to the concrete for overcrowding a gap
 }
 
 impl Wall {
@@ -688,7 +689,7 @@ impl Game {
                 used: None,
             });
         }
-        self.walls.push(Wall { y, len, gaps: vec![(gap_x, gap_hw)], entered: false, gap_idx: 0, maze: false });
+        self.walls.push(Wall { y, len, gaps: vec![(gap_x, gap_hw)], entered: false, gap_idx: 0, maze: false, strip_acc: 0.0 });
         let clear = len / WORLD_SPEED + 1.0;
         self.gate_cd = self.gate_cd.max(clear);
         self.crate_cd = self.crate_cd.max(clear * 0.6);
@@ -716,7 +717,7 @@ impl Game {
                 left = !left;
                 vec![(c, hw)]
             };
-            self.walls.push(Wall { y, len, gaps, entered: false, gap_idx: 0, maze: true });
+            self.walls.push(Wall { y, len, gaps, entered: false, gap_idx: 0, maze: true, strip_acc: 0.0 });
             y -= len + spacing;
         }
         let clear = (-y) / WORLD_SPEED + 1.0;
@@ -1423,29 +1424,94 @@ impl Game {
         self.separate();
         self.avoid_obstacles(dt);
 
-        // Walls: the horde can't pass through concrete, it funnels into the gap.
+        // Walls: the horde can't pass through concrete. Enemies land on the
+        // top face, walk along it to the nearest opening, then file through.
         for e in &mut self.enemies {
             if e.kind == Kind::Boss {
                 continue;
             }
             for w in &self.walls {
-                if w.spans(e.pos.y, 90.0) {
-                    let gi = w.nearest_gap(e.pos.x);
-                    let (lo, hi) = w.gap_lohi(gi);
-                    let (lo, hi) = if hi - lo > 2.0 * e.r {
-                        (lo + e.r, hi - e.r)
-                    } else {
-                        (w.gaps[gi].0, w.gaps[gi].0)
-                    };
-                    let want = e.pos.x.clamp(lo, hi);
-                    if w.spans(e.pos.y, e.r) {
-                        e.pos.x = want;
-                    } else {
-                        e.pos.x += (want - e.pos.x).clamp(-320.0 * dt, 320.0 * dt);
-                    }
+                if !w.spans(e.pos.y, e.r) {
+                    continue;
+                }
+                let gi = w.nearest_gap(e.pos.x);
+                let (c, hw) = w.gaps[gi];
+                let (lo, hi) = if hw > e.r { (c - hw + e.r, c + hw - e.r) } else { (c, c) };
+                if e.pos.x >= lo && e.pos.x <= hi {
+                    continue; // lined up with the opening: carry on down
+                }
+                let want = e.pos.x.clamp(lo, hi);
+                if e.pos.y < w.y + e.r * 0.5 {
+                    // on the top face: stop there and walk along it
+                    e.pos.y = e.pos.y.min(w.y - e.r);
+                    let walk = e.speed.max(120.0) * dt;
+                    e.pos.x += (want - e.pos.x).clamp(-walk, walk);
+                } else {
+                    // already inside the corridor: keep to the opening
+                    e.pos.x = want;
                 }
             }
             e.pos.x = e.pos.x.clamp(e.r, W - e.r);
+        }
+        self.strip_at_gaps(dt);
+    }
+
+    /// Like the squad, the horde gets scraped off when it crowds through an
+    /// opening: each gap holds only so many, and the excess is ground away
+    /// against the concrete edges.
+    fn strip_at_gaps(&mut self, dt: f32) {
+        let mut sparks = vec![];
+        for wi in 0..self.walls.len() {
+            let w = &self.walls[wi];
+            let (wy, len) = (w.y, w.len);
+            if wy + len < 0.0 || wy > H {
+                continue;
+            }
+            let mut total_excess = 0.0;
+            let mut edge: Vec<(f32, usize)> = vec![]; // (distance past "comfortable", enemy)
+            for (gi, &(c, hw)) in w.gaps.iter().enumerate() {
+                let inside: Vec<usize> = (0..self.enemies.len())
+                    .filter(|&i| {
+                        let e = &self.enemies[i];
+                        e.kind != Kind::Boss
+                            && e.pos.y > wy
+                            && e.pos.y < wy + len
+                            && (e.pos.x - c).abs() <= hw
+                            && w.nearest_gap(e.pos.x) == gi
+                    })
+                    .collect();
+                // roughly half of what could physically be packed in
+                let cap = ((2.0 * hw / 22.0) * (len / 22.0) * 0.5).max(3.0);
+                let excess = inside.len() as f32 - cap;
+                if excess > 0.0 {
+                    total_excess += excess;
+                    for i in inside {
+                        let e = &self.enemies[i];
+                        if e.kind != Kind::Brute {
+                            edge.push(((e.pos.x - c).abs() + e.r - hw, i));
+                        }
+                    }
+                }
+            }
+            if total_excess <= 0.0 {
+                self.walls[wi].strip_acc = 0.0;
+                continue;
+            }
+            self.walls[wi].strip_acc += total_excess * 0.6 * dt;
+            let n = self.walls[wi].strip_acc.floor() as usize;
+            if n == 0 {
+                continue;
+            }
+            self.walls[wi].strip_acc -= n as f32;
+            // the ones rubbing the concrete go first
+            edge.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for &(_, i) in edge.iter().take(n) {
+                self.enemies[i].hp = 0.0;
+                sparks.push(self.enemies[i].pos);
+            }
+        }
+        for p in sparks {
+            self.burst(p, CONCRETE, 4, 140.0);
         }
     }
 
