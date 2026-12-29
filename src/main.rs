@@ -125,6 +125,7 @@ struct Gate {
     op: GateOp,
     flash: f32,
     used: Option<bool>, // Some(true) = squad went through it
+    max_add: f32,       // gunfire can't pump an Add gate past this
 }
 
 /// A choke point: solid concrete across the field except for a gap.
@@ -632,24 +633,42 @@ impl Game {
         self.budget = self.budget.min(eff * 2.0);
     }
 
+    /// The army size + gates are scaled from: full value up to 1000 troops,
+    /// only 30% of every troop past that, so late-game gates don't balloon.
+    fn gate_scale(&self) -> f32 {
+        let s = self.squad as f32;
+        if s > 1000.0 { 1000.0 + (s - 1000.0) * 0.3 } else { s }
+    }
+
+    /// Ceiling for an Add gate once shot up: its start value plus a quarter
+    /// of the (scaled) army.
+    fn gate_max(&self, op: GateOp) -> f32 {
+        match op {
+            GateOp::Add(v) => v.max(0.0) + (10.0f32).max(self.gate_scale() * 0.25),
+            GateOp::Mul(_) => 0.0,
+        }
+    }
+
     fn rand_gate_op(&self, hostile: bool) -> GateOp {
         // early in the first level, free gates are always friendly
         let r = if self.level == 1 && self.level_t < 20.0 && !hostile { gen_range(0.45, 1.0) } else { gen_range(0.0, 1.0) };
         let l = self.level as i32;
-        let s = self.squad as f32;
+        let s = self.gate_scale();
         // Multipliers: very rare once the army passes 1000, and never offered
-        // if taking one would push the squad past the cap.
+        // if taking one would push the squad past the cap (with 25% headroom
+        // for what the squad gains before the gate arrives).
+        let fits = |m: i32| self.squad * m * 5 / 4 <= MAX_SQUAD;
         let mut m = if l >= 3 && gen_range(0.0, 1.0) < 0.3 { 3 } else { 2 };
-        if self.squad * m > MAX_SQUAD {
+        if !fits(m) {
             m = 2;
         }
-        let mul_ok = self.squad * m <= MAX_SQUAD && (self.squad <= 1000 || gen_range(0.0, 1.0) < 0.1);
+        let mul_ok = fits(m) && (self.squad <= 1000 || gen_range(0.0, 1.0) < 0.1);
         if !hostile && r < 0.14 && mul_ok {
             GateOp::Mul(m)
         } else if !hostile && r < 0.14 {
             GateOp::Add((gen_range(3, 6 + 3 * l) as f32 + s * gen_range(0.1, 0.3)).round())
         } else if hostile || r < 0.45 {
-            GateOp::Add(-(gen_range(2, 4 + 3 * l) as f32 + s * gen_range(0.08, 0.25)).round())
+            GateOp::Add(-(gen_range(2, 4 + 3 * l) as f32 + self.squad as f32 * gen_range(0.08, 0.25)).round())
         } else {
             GateOp::Add((gen_range(3, 6 + 3 * l) as f32 + s * gen_range(0.1, 0.3)).round())
         }
@@ -665,15 +684,15 @@ impl Game {
             let mut ops = [self.rand_gate_op(false), self.rand_gate_op(false)];
             let pos = |g: &GateOp| matches!(g, GateOp::Mul(_)) || matches!(g, GateOp::Add(v) if *v > 0.0);
             if !pos(&ops[0]) && !pos(&ops[1]) {
-                ops[gen_range(0, 2)] = GateOp::Add((gen_range(3, 8) as f32 + self.squad as f32 * 0.2).round());
+                ops[gen_range(0, 2)] = GateOp::Add((gen_range(3, 8) as f32 + self.gate_scale() * 0.2).round());
             }
             for (x, op) in [(a, ops[0]), (b, ops[1])] {
-                self.gates.push(Gate { x, w, y: -GATE_H, op, flash: 0.0, used: None });
+                self.gates.push(Gate { x, w, y: -GATE_H, op, flash: 0.0, used: None, max_add: self.gate_max(op) });
             }
         } else {
             let x = gen_range(w / 2.0 + 10.0, W - w / 2.0 - 10.0);
             let op = self.rand_gate_op(false);
-            self.gates.push(Gate { x, w, y: -GATE_H, op, flash: 0.0, used: None });
+            self.gates.push(Gate { x, w, y: -GATE_H, op, flash: 0.0, used: None, max_add: self.gate_max(op) });
         }
     }
 
@@ -700,6 +719,7 @@ impl Game {
                 op,
                 flash: 0.0,
                 used: None,
+                max_add: self.gate_max(op),
             });
         }
         self.walls.push(Wall { y, len, gaps: vec![(gap_x, gap_hw)], entered: false, gap_idx: 0, maze: false, strip_acc: 0.0, entered_slim: false, slim_left: 0.0, slim_rate: 0.0 });
@@ -739,7 +759,7 @@ impl Game {
     }
 
     fn spawn_crate(&mut self) {
-        let troops = Perk::Troops((5 + 3 * self.level as i32).max(self.squad / 5));
+        let troops = Perk::Troops((5 + 3 * self.level as i32).max((self.gate_scale() / 5.0) as i32));
         let mut table: Vec<(Perk, f32)> = vec![(troops, 1.5)];
         if self.weapon < 6 {
             table.push((Perk::Weapon, 3.0));
@@ -1668,7 +1688,7 @@ impl Game {
         self.rebuild_grid();
         let bigs: Vec<usize> = (0..self.enemies.len()).filter(|&i| self.enemies[i].r > 12.0).collect();
         let k = self.shooters.max(1) as f32;
-        let gate_step = (0.35f32).max(self.squad as f32 * 0.012) / k;
+        let gate_step = (0.35f32).max(self.gate_scale() * 0.006) / k;
         let mut i = 0;
         while i < self.bullets.len() {
             let (bp, dmg, last) = (self.bullets[i].pos, self.bullets[i].dmg, self.bullets[i].last);
@@ -1690,7 +1710,7 @@ impl Game {
                         && (bp.x - g.x).abs() < g.w / 2.0
                     {
                         if let GateOp::Add(v) = &mut g.op {
-                            *v += gate_step;
+                            *v = (*v + gate_step).min(g.max_add.max(*v));
                         }
                         g.flash = 0.08;
                         self.bullets[i].gated = true;
