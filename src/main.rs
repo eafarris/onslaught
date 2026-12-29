@@ -64,6 +64,7 @@ struct Enemy {
     cd: f32,
     summon_cd: f32,
     phase: f32,
+    drops: u8, // boss: how many of its eighths have paid out
 }
 
 struct Bullet {
@@ -94,6 +95,20 @@ struct Blast {
 struct Shot {
     pos: Vec2,
     vel: Vec2,
+}
+
+/// A reward the boss drops each time it loses an eighth of its hp.
+/// It falls toward the squad and is caught by steering under it.
+#[derive(Clone, Copy)]
+enum Reward {
+    Mul(i32),
+    Troops(i32),
+}
+
+struct Loot {
+    pos: Vec2,
+    reward: Reward,
+    t: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -253,6 +268,8 @@ struct Game {
     blasts: Vec<Blast>,
     enemies: Vec<Enemy>,
     shots: Vec<Shot>,
+    drops: Vec<Loot>,
+    boss_base: i32, // squad size when the boss arrived; scales its rewards
     gates: Vec<Gate>,
     walls: Vec<Wall>,
     crates: Vec<Crate>,
@@ -354,6 +371,8 @@ impl Game {
             blasts: vec![],
             enemies: vec![],
             shots: vec![],
+            drops: vec![],
+            boss_base: 0,
             gates: vec![],
             walls: vec![],
             crates: vec![],
@@ -488,6 +507,7 @@ impl Game {
             cd: 2.0,
             summon_cd: 4.0,
             phase: gen_range(0.0, 6.28),
+            drops: 0,
         }
     }
 
@@ -749,10 +769,31 @@ impl Game {
         });
     }
 
+    /// Pick the boss-eighth reward that helps most right now: a multiplier
+    /// when the squad is healthy, a big troop bonus when it's been gutted.
+    fn drop_reward(&mut self, pos: Vec2) {
+        // Rewards are sized from the squad the boss met, so they rebuild a
+        // battered army without snowballing a healthy one.
+        let base = self.boss_base.max(20);
+        let troops = (15 + 8 * self.level as i32).max(base / 5);
+        let reward = if self.squad * 3 <= base {
+            Reward::Mul(3)
+        } else if self.squad * 2 <= base * 11 / 10 {
+            Reward::Mul(2)
+        } else {
+            Reward::Troops(troops)
+        };
+        let x = pos.x.clamp(40.0, W - 40.0);
+        self.drops.push(Loot { pos: vec2(x, pos.y + 70.0), reward, t: 0.0 });
+        self.burst(pos, GOLD, 40, 320.0);
+        self.shake = self.shake.max(6.0);
+    }
+
     fn spawn_boss(&mut self) {
         let b = self.make_enemy(Kind::Boss, vec2(W / 2.0, -90.0));
         self.enemies.push(b);
         self.boss_spawned = true;
+        self.boss_base = self.squad;
         self.floater(vec2(W / 2.0, 420.0), "BOSS INCOMING", BAD, 46.0);
     }
 
@@ -1110,6 +1151,21 @@ impl Game {
         self.bullet_hits();
         self.update_missiles(dt);
 
+        // --- boss eighths: each one lost drops a reward ---
+        let mut paid = vec![];
+        for e in &mut self.enemies {
+            if e.kind == Kind::Boss {
+                let lost = ((1.0 - e.hp / e.max_hp) * 8.0).floor().clamp(0.0, 7.0) as u8;
+                while e.drops < lost {
+                    e.drops += 1;
+                    paid.push(e.pos);
+                }
+            }
+        }
+        for pos in paid {
+            self.drop_reward(pos);
+        }
+
         // --- enemy deaths & contact with the squad ---
         let hw = self.cur_hw;
         let hh = squad_half_h(self.squad, self.cur_hw);
@@ -1157,6 +1213,7 @@ impl Game {
             self.score += bonus;
             self.state = State::Cleared(0.0);
             self.shots.clear();
+            self.drops.clear();
             for e in std::mem::take(&mut self.enemies) {
                 self.burst(e.pos, BAD, 3, 160.0);
                 self.score += e.max_hp.ceil() as u64;
@@ -1243,8 +1300,14 @@ impl Game {
         // --- boss shots ---
         let hw = self.cur_hw;
         let mut hits = 0;
+        let walls = &self.walls;
+        let mut blocked = vec![];
         self.shots.retain_mut(|s| {
             s.pos += s.vel * dt;
+            if walls.iter().any(|w| w.spans(s.pos.y, 4.0) && w.solid_at(s.pos.x)) {
+                blocked.push(s.pos);
+                return false;
+            }
             if active && (s.pos.x - self.x).abs() < hw && (s.pos.y - SQUAD_Y).abs() < 35.0 {
                 hits += 1;
                 return false;
@@ -1255,6 +1318,38 @@ impl Game {
             let per = (1 + self.level as i32 / 2).max(self.squad / 30);
             self.loss[4] += (hits * per).min(self.squad);
             self.hurt(hits * per, true);
+        }
+        for pos in blocked {
+            self.burst(pos, CONCRETE, 6, 140.0);
+        }
+
+        // --- boss reward drops ---
+        let (sx, catch) = (self.x, self.cur_hw + 34.0);
+        let mut caught = vec![];
+        self.drops.retain_mut(|d| {
+            d.t += dt;
+            d.pos.y += 230.0 * dt;
+            // a gentle pull toward the squad once it's close
+            if d.pos.y > SQUAD_Y - 320.0 {
+                let pull = (sx - d.pos.x).clamp(-90.0 * dt, 90.0 * dt);
+                d.pos.x += pull;
+            }
+            if active && (d.pos.y - SQUAD_Y).abs() < 30.0 && (d.pos.x - sx).abs() < catch {
+                caught.push(d.reward);
+                return false;
+            }
+            d.pos.y < H + 30.0
+        });
+        for r in caught {
+            let before = self.squad;
+            match r {
+                Reward::Mul(m) => self.squad *= m,
+                Reward::Troops(n) => self.squad += n,
+            }
+            self.squad = self.squad.min(MAX_SQUAD);
+            let delta = self.squad - before;
+            self.floater(vec2(self.x, SQUAD_Y - 90.0), &format!("+{delta}"), GOLD, 44.0);
+            self.burst(vec2(self.x, SQUAD_Y), GOLD, 30, 240.0);
         }
 
         // --- fx ---
@@ -1715,6 +1810,19 @@ impl Game {
             draw_circle(s.pos.x, s.pos.y, 9.0, with_alpha(BAD, 0.4));
             draw_circle(s.pos.x, s.pos.y, 5.0, Color::new(1.0, 0.85, 0.85, 1.0));
         }
+        for d in &self.drops {
+            let (x, y) = (d.pos.x, d.pos.y);
+            let glow = 0.35 + 0.25 * (d.t * 8.0).sin();
+            draw_circle(x, y, 40.0, with_alpha(GOLD, glow * 0.5));
+            draw_poly(x, y, 6, 30.0, d.t * 60.0, GOLD);
+            draw_poly_lines(x, y, 6, 30.0, d.t * 60.0, 3.0, WHITE);
+            let label = match d.reward {
+                Reward::Mul(m) => format!("x{m}"),
+                Reward::Troops(n) => format!("+{n}"),
+            };
+            let size = if label.len() > 3 { 20.0 } else { 26.0 };
+            self.text(&label, x, y + size * 0.35, size, Color::new(0.2, 0.1, 0.0, 1.0), true);
+        }
 
         if self.squad > 0 {
             self.draw_squad();
@@ -1947,6 +2055,11 @@ impl Game {
             let frac = (b.hp / b.max_hp).clamp(0.0, 1.0);
             draw_rectangle(30.0, 78.0, W - 60.0, 26.0, Color::new(0.0, 0.0, 0.0, 0.65));
             draw_rectangle(30.0, 78.0, (W - 60.0) * frac, 26.0, BAD);
+            for k in 1..8 {
+                let tx = 30.0 + (W - 60.0) * k as f32 / 8.0;
+                let col = if (k as f32) / 8.0 < frac { GOLD } else { Color::new(1.0, 1.0, 1.0, 0.25) };
+                draw_line(tx, 78.0, tx, 104.0, 2.0, col);
+            }
             draw_rectangle_lines(30.0, 78.0, W - 60.0, 26.0, 2.0, WHITE);
             self.text("BOSS", 40.0, 98.0, 18.0, WHITE, false);
             let hp = format!("{} / {}", fmt_num(b.hp as f64), fmt_num(b.max_hp as f64));
@@ -2024,6 +2137,9 @@ fn bot_target(g: &Game) -> f32 {
         // prefer a gap holding a positive gate, else the nearest
         let gi = w.nearest_gap(g.x);
         return w.gaps[gi].0;
+    }
+    if let Some(d) = g.drops.iter().filter(|d| d.pos.y < SQUAD_Y).max_by(|a, b| a.pos.y.total_cmp(&b.pos.y)) {
+        return d.pos.x;
     }
     let mut best_gate: Option<(f32, f32)> = None;
     for gt in &g.gates {
