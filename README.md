@@ -15,3 +15,8 @@ After the first visit it works offline.
     ./serve.sh      # serves web/ on the local network for quick testing
 
 Commit and push `docs/` to publish: GitHub Pages serves main:/docs.
+
+## Credits
+
+Font: [Midnight Letters](https://ggbot.net) by GGBotNet, licensed under the
+SIL Open Font License 1.1 (see `fonts/MidnightLetters-OFL.txt`).

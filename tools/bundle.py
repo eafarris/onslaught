@@ -115,6 +115,8 @@ html = f"""<!DOCTYPE html>
 (dist / "onslaught.html").write_text(html)
 (dist / "index.html").write_text(html)
 (dist / ".nojekyll").write_text("")
+# the bundled font's license travels with the published game
+(dist / "MidnightLetters-OFL.txt").write_text((root / "fonts" / "MidnightLetters-OFL.txt").read_text(encoding="utf-8-sig"))
 (dist / "sw.js").write_text(f"""// Onslaught offline cache, build {version}
 const CACHE = "onslaught-{version}";
 const FILES = ["./", "index.html", "onslaught.html"];

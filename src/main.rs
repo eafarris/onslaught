@@ -1943,6 +1943,7 @@ impl Game {
         let (sw, sh) = (screen_width(), screen_height());
         self.scale = (sw / W).min(sh / H);
         self.text_k = self.scale * miniquad::window::dpi_scale();
+        set_text_k(self.text_k);
         let (vw, vh) = (sw / self.scale, sh / self.scale);
         let shake = if self.shake > 0.3 {
             vec2(gen_range(-1.0, 1.0), gen_range(-1.0, 1.0)) * self.shake
@@ -2048,7 +2049,7 @@ impl Game {
         }
         for f in &self.floaters {
             let a = (f.life / 0.5).min(1.0);
-            let px = Art::text_px(f.size);
+            let px = (f.size * 0.08).max(PX);
             self.text(&f.text, f.pos.x + px, f.pos.y + px, f.size, Color::new(0.0, 0.0, 0.0, a), true);
             self.text(&f.text, f.pos.x, f.pos.y, f.size, with_alpha(f.color, a), true);
         }
@@ -2337,6 +2338,8 @@ impl Game {
                     ("Break crates for weapon upgrades", 24.0, dim),
                     ("", 20.0, dim),
                     ("TAP TO START", 36.0, pulse),
+                    ("", 60.0, dim),
+                    ("Font: Midnight Letters by GGBotNet (OFL)", 14.0, Color::new(1.0, 1.0, 1.0, 0.4)),
                 ],
             ),
             State::Over(_) => {
@@ -2443,6 +2446,7 @@ async fn main() {
     // Native-only dev modes:
     //   ONSLAUGHT_SHOT=path.png  play ~N seconds with the autopilot, save a screenshot
     //   ONSLAUGHT_SIM=seconds    run the autopilot headless-fast and print director stats
+    //   ONSLAUGHT_SCREEN=title|over  with ONSLAUGHT_SHOT, capture that screen
     #[cfg(not(target_arch = "wasm32"))]
     {
         let shot = std::env::var("ONSLAUGHT_SHOT").ok();
@@ -2480,6 +2484,15 @@ async fn main() {
                 }
             }
             if let Some(path) = shot {
+                // ONSLAUGHT_SCREEN=title|over shows that screen instead of play
+                match std::env::var("ONSLAUGHT_SCREEN").as_deref() {
+                    Ok("title") => game.state = State::Title,
+                    Ok("over") => {
+                        game.best = game.best.max(game.score);
+                        game.state = State::Over(1.0);
+                    }
+                    _ => {}
+                }
                 for _ in 0..2 {
                     game.draw();
                     next_frame().await;
