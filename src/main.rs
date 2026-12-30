@@ -139,6 +139,8 @@ struct Wall {
     gap_idx: usize, // the gap the squad committed to
     maze: bool,
     strip_acc: f32, // enemies owed to the concrete for overcrowding a gap
+    heat: f32,      // 0..1, from gunfire; burns from the bottom face upward
+    slim_min: i32,  // squeezing through won't take the squad below this
 }
 
 impl Wall {
@@ -189,6 +191,19 @@ fn walled_off(walls: &[Wall], a: Vec2, b: Vec2) -> bool {
             w.solid_at(a.x + (b.x - a.x) * t)
         })
     })
+}
+
+/// Exact number with thousands separators: 5,012,345,678
+fn fmt_exact(v: u64) -> String {
+    let s = v.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// Score display: exact below 1000, then two decimals with trailing zeros
@@ -753,7 +768,7 @@ impl Game {
                 max_add: self.gate_max(op),
             });
         }
-        self.walls.push(Wall { y, len, gaps: vec![(gap_x, gap_hw)], entered: false, gap_idx: 0, maze: false, strip_acc: 0.0 });
+        self.walls.push(Wall { y, len, gaps: vec![(gap_x, gap_hw)], entered: false, gap_idx: 0, maze: false, strip_acc: 0.0, heat: 0.0, slim_min: 0 });
         let clear = len / WORLD_SPEED + 1.0;
         self.gate_cd = self.gate_cd.max(clear);
         self.crate_cd = self.crate_cd.max(clear * 0.6);
@@ -781,7 +796,7 @@ impl Game {
                 left = !left;
                 vec![(c, hw)]
             };
-            self.walls.push(Wall { y, len, gaps, entered: false, gap_idx: 0, maze: true, strip_acc: 0.0 });
+            self.walls.push(Wall { y, len, gaps, entered: false, gap_idx: 0, maze: true, strip_acc: 0.0, heat: 0.0, slim_min: 0 });
             y -= len + spacing;
         }
         let clear = (-y) / WORLD_SPEED + 1.0;
@@ -1055,12 +1070,17 @@ impl Game {
                     self.hurt(lost, true);
                     self.shake = 12.0;
                 }
+                // squeezing through takes at most 20% (25% for a small opening)
+                let small = ghw < SMALL_GAP_HW;
+                let floor = if small { 200 } else { 300 };
+                let keep = if small { 0.75 } else { 0.80 };
+                self.walls[i].slim_min = ((self.squad as f32 * keep).ceil() as i32).max(floor);
             }
             // Slimming: a gap only holds so many; the excess gets scraped off
             // (60% of the excess per second inside the wall). Never below the
             // floor: 300 for a typical opening, 200 for a small one.
             let gap_hw = self.walls[i].gaps[self.walls[i].gap_idx].1;
-            let floor = if gap_hw < SMALL_GAP_HW { 200 } else { 300 };
+            let floor = self.walls[i].slim_min.max(if gap_hw < SMALL_GAP_HW { 200 } else { 300 });
             let cap = (2.2 * ((gap_hw - 14.0) / 9.0).max(1.0).powi(2)).max(floor as f32);
             if self.squad as f32 > cap && self.state == State::Playing {
                 self.slim_acc += (self.squad as f32 - cap) * 0.6 * dt;
@@ -1175,12 +1195,17 @@ impl Game {
         let radius = 50.0 + 15.0 * self.missile_lv as f32;
         let vis = (self.squad as usize).min(MAX_VISIBLE);
         let pts: Vec<Vec2> = formation(vis, self.cur_hw).collect();
-        // targets: the most advanced enemies first
+        // targets: the most advanced enemies first, and the boss's escort.
+        // The boss itself shrugs missiles off, so it's never a target.
+        let boss = self.enemies.iter().find(|e| e.kind == Kind::Boss).map(|b| b.pos);
         let mut cands: Vec<(f32, u32)> = self
             .enemies
             .iter()
-            .filter(|e| e.pos.y > 60.0 && e.pos.y < SQUAD_Y - 40.0)
-            .map(|e| (e.pos.y + if e.kind == Kind::Boss { 300.0 } else { 0.0 }, e.id))
+            .filter(|e| e.kind != Kind::Boss && e.pos.y > 60.0 && e.pos.y < SQUAD_Y - 40.0)
+            .map(|e| {
+                let escort = boss.map_or(false, |b| b.distance_squared(e.pos) < 260.0 * 260.0);
+                (e.pos.y + if escort { 250.0 } else { 0.0 }, e.id)
+            })
             .collect();
         cands.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
         for i in 0..count {
@@ -1523,6 +1548,45 @@ impl Game {
             e.pos.x = e.pos.x.clamp(e.r, W - e.r);
         }
         self.strip_at_gaps(dt);
+        self.burn_walls(dt);
+    }
+
+    /// Hot walls burn the horde. Heat rises from the bottom face: the hot
+    /// band covers the lower `heat` fraction of the wall, and only a nearly
+    /// white-hot wall scorches the ones waiting on its top.
+    fn burn_walls(&mut self, dt: f32) {
+        let mut burnt = vec![];
+        for w in &mut self.walls {
+            w.heat = (w.heat - 0.07 * dt).max(0.0);
+            if w.heat < 0.15 {
+                continue;
+            }
+            let hot_top = w.y + w.len * (1.0 - w.heat);
+            let kill_chance = (w.heat * 3.0 * dt).min(1.0);
+            for e in &mut self.enemies {
+                if e.kind == Kind::Boss || e.hp <= 0.0 || !w.spans(e.pos.y, e.r + 2.0) {
+                    continue;
+                }
+                // touching concrete: inside the wall's span with a solid face
+                // within reach, or resting on the top face
+                let touching_side = e.pos.y + e.r > hot_top
+                    && (w.solid_at(e.pos.x - e.r - 2.0) || w.solid_at(e.pos.x + e.r + 2.0));
+                let on_top = w.heat > 0.85 && e.pos.y < w.y && w.solid_at(e.pos.x);
+                if !(touching_side || on_top) {
+                    continue;
+                }
+                if e.kind == Kind::Brute {
+                    e.hp -= e.max_hp * 0.3 * w.heat * dt;
+                    e.flash = 0.06;
+                } else if gen_range(0.0, 1.0) < kill_chance {
+                    e.hp = 0.0;
+                    burnt.push(e.pos);
+                }
+            }
+        }
+        for p in burnt {
+            self.burst(p, Color::new(1.0, 0.55, 0.15, 1.0), 5, 160.0);
+        }
     }
 
     /// Like the squad, the horde gets scraped off when it crowds through an
@@ -1712,14 +1776,17 @@ impl Game {
         let bigs: Vec<usize> = (0..self.enemies.len()).filter(|&i| self.enemies[i].r > 12.0).collect();
         let k = self.shooters.max(1) as f32;
         let gate_step = (0.35f32).max(self.gate_scale() * 0.006) / k;
+        // about 2.5 s of the whole army's fire soaking into concrete heats it fully
+        let heat_full = (self.est_dps() * 2.5).max(1.0);
         let mut i = 0;
         while i < self.bullets.len() {
             let (bp, dmg, last) = (self.bullets[i].pos, self.bullets[i].dmg, self.bullets[i].last);
             let mut hit = false;
             let mut struck: Option<u32> = None;
 
-            for w in &self.walls {
+            for w in &mut self.walls {
                 if w.spans(bp.y, 0.0) && w.solid_at(bp.x) {
+                    w.heat = (w.heat + dmg / heat_full).min(1.0);
                     hit = true;
                     break;
                 }
@@ -1851,7 +1918,7 @@ impl Game {
         for (pos, radius, dmg) in booms {
             for e in &mut self.enemies {
                 let d2 = pos.distance_squared(e.pos);
-                if d2 < (radius + e.r).powi(2) && !walled_off(&self.walls, pos, e.pos) {
+                if e.kind != Kind::Boss && d2 < (radius + e.r).powi(2) && !walled_off(&self.walls, pos, e.pos) {
                     e.hp -= dmg;
                     e.flash = 0.06;
                 }
@@ -2015,6 +2082,23 @@ impl Game {
                 while yy < w.y + w.len - 10.0 {
                     draw_line(x0 + 4.0, yy, x1 - 4.0, yy, 2.0, CONCRETE_DARK);
                     yy += 40.0;
+                }
+                // heat glow, rising from the bottom face
+                if w.heat > 0.02 {
+                    let band = w.len * w.heat;
+                    let steps = 8;
+                    for k in 0..steps {
+                        let t0 = k as f32 / steps as f32;
+                        let hh = band / steps as f32;
+                        let y = w.y + w.len - band + t0 * band;
+                        let a = (0.15 + 0.7 * t0) * w.heat.sqrt();
+                        let col = Color::new(1.0, 0.25 + 0.55 * t0 * w.heat, 0.05 + 0.3 * t0 * w.heat, a);
+                        draw_rectangle(x0 + 2.0, y, x1 - x0 - 4.0, hh + 0.5, col);
+                    }
+                    if w.heat > 0.85 {
+                        let flick = 0.5 + 0.5 * (self.time * 14.0 + x0).sin();
+                        draw_rectangle(x0, w.y - 3.0, x1 - x0, 4.0, Color::new(1.0, 0.8, 0.3, 0.5 + 0.4 * flick));
+                    }
                 }
                 // hazard stripes along gap edges
                 for (on_edge, sx) in [(stripe_l, x0), (stripe_r, x1 - 12.0)] {
@@ -2237,8 +2321,8 @@ impl Game {
                 ],
             ),
             State::Over(_) => {
-                let score = format!("Score {}", fmt_score(self.score));
-                let best = format!("Best {}", fmt_score(self.best));
+                let score = format!("Score {}", fmt_exact(self.score));
+                let best = format!("Best {}", fmt_exact(self.best));
                 let lvl = format!("Reached level {}", self.level);
                 panel(
                     self,
