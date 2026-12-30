@@ -6,6 +6,9 @@
 //! proportional to your squad's firepower and watches how close the front of
 //! the horde gets to you, so the game always sits just short of overwhelming.
 
+mod art;
+
+use art::*;
 use macroquad::prelude::*;
 use macroquad::rand::gen_range;
 
@@ -32,16 +35,13 @@ const GRID_TOP: f32 = -240.0;
 const GW: usize = 15;
 const GH: usize = 35;
 
-const BG: Color = Color::new(0.043, 0.051, 0.078, 1.0);
-const ROAD: Color = Color::new(0.09, 0.10, 0.14, 1.0);
-const SOLDIER: Color = Color::new(0.35, 0.85, 0.45, 1.0);
-const SOLDIER_DARK: Color = Color::new(0.15, 0.45, 0.22, 1.0);
-const SKIN: Color = Color::new(0.98, 0.83, 0.65, 1.0);
-const GOOD: Color = Color::new(0.25, 0.65, 1.0, 1.0);
-const BAD: Color = Color::new(1.0, 0.28, 0.32, 1.0);
-const GOLD: Color = Color::new(1.0, 0.82, 0.25, 1.0);
-const CONCRETE: Color = Color::new(0.36, 0.38, 0.44, 1.0);
-const CONCRETE_DARK: Color = Color::new(0.2, 0.21, 0.26, 1.0);
+const BG: Color = Color::new(0.0, 0.0, 0.0, 1.0);
+const ROAD: Color = Color::new(0.03, 0.03, 0.09, 1.0);
+const SOLDIER: Color = C_GREEN;
+const GOOD: Color = C_BLUE;
+const BAD: Color = C_RED;
+const GOLD: Color = C_YELLOW;
+const CONCRETE: Color = C_GREY;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -1936,24 +1936,7 @@ impl Game {
     // ---------- drawing ----------
 
     fn text(&self, s: &str, x: f32, y: f32, size: f32, color: Color, center: bool) {
-        let fs = (size * self.text_k).round().clamp(1.0, 300.0) as u16;
-        let sc = size / fs as f32;
-        let x = if center {
-            x - measure_text(s, None, fs, sc).width / 2.0
-        } else {
-            x
-        };
-        draw_text_ex(
-            s,
-            x,
-            y,
-            TextParams {
-                font_size: fs,
-                font_scale: sc,
-                color,
-                ..Default::default()
-            },
-        );
+        art().text(s, x, y, size, color, center);
     }
 
     fn setup_camera(&mut self) {
@@ -1977,14 +1960,24 @@ impl Game {
     fn draw(&mut self) {
         clear_background(BG);
         self.setup_camera();
+        let a = art();
 
-        // road
+        // ground: dark road, chunky lane dashes, and scrolling speckles so
+        // the field visibly moves
         draw_rectangle(0.0, -200.0, W, H + 400.0, ROAD);
         for i in -1..14 {
-            let y = i as f32 * 80.0 + self.scroll;
-            draw_rectangle(W / 2.0 - 2.0, y, 4.0, 40.0, Color::new(1.0, 1.0, 1.0, 0.04));
-            draw_rectangle(0.0, y, 6.0, 40.0, Color::new(1.0, 0.8, 0.2, 0.25));
-            draw_rectangle(W - 6.0, y + 40.0, 6.0, 40.0, Color::new(1.0, 0.8, 0.2, 0.25));
+            let y = snap(i as f32 * 80.0 + self.scroll);
+            draw_rectangle(W / 2.0 - PX, y, PX * 2.0, 32.0, Color::new(0.2, 0.2, 0.35, 1.0));
+            draw_rectangle(0.0, y, PX * 3.0, 40.0, C_DBLUE);
+            draw_rectangle(W - PX * 3.0, y + 40.0, PX * 3.0, 40.0, C_DBLUE);
+        }
+        for i in 0..90u32 {
+            let h = i.wrapping_mul(2_654_435_761);
+            let x = (h % 300) as f32 * PX;
+            let y = ((h / 300) % 560) as f32 * PX;
+            let y = snap((y + self.scroll * 2.0) % 1120.0 - 60.0);
+            let c = if i % 3 == 0 { Color::new(0.16, 0.16, 0.3, 1.0) } else { Color::new(0.09, 0.09, 0.2, 1.0) };
+            draw_rectangle(x, y, PX, PX, c);
         }
 
         self.draw_gates(false);
@@ -1993,45 +1986,55 @@ impl Game {
         self.draw_walls();
         self.draw_gates(true);
 
-        // bullets
+        // bullets: chunky pixel bolts
         let bc = match self.weapon {
-            1 => Color::new(1.0, 0.95, 0.6, 1.0),
-            2 | 3 => GOLD,
-            4 | 5 => Color::new(0.5, 0.9, 1.0, 1.0),
-            _ => Color::new(1.0, 0.5, 1.0, 1.0),
+            1 => C_WHITE,
+            2 | 3 => C_YELLOW,
+            4 | 5 => C_CYAN,
+            _ => Color::new(1.0, 0.4, 1.0, 1.0),
         };
-        let bw = 2.0 + self.weapon as f32 * 0.5;
+        let bw = if self.weapon >= 4 { PX * 2.0 } else { PX };
         for b in &self.bullets {
-            draw_rectangle(b.pos.x - bw / 2.0, b.pos.y - 7.0, bw, 14.0, bc);
+            let (x, y) = (snap(b.pos.x - bw / 2.0), snap(b.pos.y - 6.0));
+            draw_rectangle(x, y, bw, 12.0, bc);
+            draw_rectangle(x, y, bw, PX, C_WHITE);
         }
         for m in &self.missiles {
             let d = m.vel.normalize_or_zero();
-            let tail = m.pos - d * 12.0;
-            draw_line(tail.x, tail.y, m.pos.x, m.pos.y, 5.0, Color::new(0.85, 0.85, 0.9, 1.0));
-            draw_circle(m.pos.x, m.pos.y, 3.0, BAD);
-            draw_circle(tail.x, tail.y, 3.5, Color::new(1.0, 0.7, 0.2, 0.9));
+            for k in 0..5 {
+                let p = m.pos - d * (k as f32 * PX);
+                let c = match k {
+                    0 => C_RED,
+                    1..=3 => C_WHITE,
+                    _ => C_ORANGE,
+                };
+                draw_rectangle(snap(p.x - PX), snap(p.y - PX), PX * 2.0, PX * 2.0, c);
+            }
         }
         for b in &self.blasts {
             let t = 1.0 - b.life / 0.35;
-            draw_circle(b.pos.x, b.pos.y, b.r * (0.4 + 0.6 * t), Color::new(1.0, 0.55, 0.15, 0.35 * (1.0 - t)));
-            draw_circle_lines(b.pos.x, b.pos.y, b.r * (0.4 + 0.6 * t), 3.0, Color::new(1.0, 0.85, 0.4, 1.0 - t));
+            let r = b.r * (0.4 + 0.6 * t);
+            let outer = if t < 0.5 { C_YELLOW } else { C_ORANGE };
+            pixel_ring(b.pos.x, b.pos.y, r, with_alpha(outer, 1.0 - t * 0.7));
+            pixel_ring(b.pos.x, b.pos.y, r - PX * 3.0, with_alpha(C_RED, 0.8 * (1.0 - t)));
+            if t < 0.4 {
+                pixel_ring(b.pos.x, b.pos.y, r * 0.5, with_alpha(C_WHITE, 1.0 - t * 2.0));
+            }
         }
         for s in &self.shots {
-            draw_circle(s.pos.x, s.pos.y, 9.0, with_alpha(BAD, 0.4));
-            draw_circle(s.pos.x, s.pos.y, 5.0, Color::new(1.0, 0.85, 0.85, 1.0));
+            spr(&a.shot, s.pos.x, s.pos.y, 1.0, false, WHITE);
         }
         for d in &self.drops {
-            let (x, y) = (d.pos.x, d.pos.y);
-            let glow = 0.35 + 0.25 * (d.t * 8.0).sin();
-            draw_circle(x, y, 40.0, with_alpha(GOLD, glow * 0.5));
-            draw_poly(x, y, 6, 30.0, d.t * 60.0, GOLD);
-            draw_poly_lines(x, y, 6, 30.0, d.t * 60.0, 3.0, WHITE);
+            let blink = ((d.t * 8.0) as i32) % 2 == 0;
+            spr(&a.medal, d.pos.x, d.pos.y, 1.0, false, WHITE);
+            if blink {
+                pixel_ring(d.pos.x, d.pos.y, 36.0, C_YELLOW);
+            }
             let label = match d.reward {
                 Reward::Mul(m) => format!("x{m}"),
                 Reward::Troops(n) => format!("+{n}"),
             };
-            let size = if label.len() > 3 { 20.0 } else { 26.0 };
-            self.text(&label, x, y + size * 0.35, size, Color::new(0.2, 0.1, 0.0, 1.0), true);
+            self.text(&label, d.pos.x, d.pos.y + 7.0, 20.0, C_DBROWN, true);
         }
 
         if self.squad > 0 {
@@ -2040,24 +2043,27 @@ impl Game {
 
         for p in &self.particles {
             let a = (p.life / p.max).clamp(0.0, 1.0);
-            draw_rectangle(p.pos.x, p.pos.y, p.size, p.size, with_alpha(p.color, a));
+            let sz = (p.size / PX).ceil().max(1.0) * PX;
+            draw_rectangle(snap(p.pos.x), snap(p.pos.y), sz, sz, with_alpha(p.color, a.sqrt()));
         }
         for f in &self.floaters {
             let a = (f.life / 0.5).min(1.0);
-            self.text(&f.text, f.pos.x + 2.0, f.pos.y + 2.0, f.size, Color::new(0.0, 0.0, 0.0, a * 0.6), true);
+            let px = Art::text_px(f.size);
+            self.text(&f.text, f.pos.x + px, f.pos.y + px, f.size, Color::new(0.0, 0.0, 0.0, a), true);
             self.text(&f.text, f.pos.x, f.pos.y, f.size, with_alpha(f.color, a), true);
         }
 
         if self.hurt_flash > 0.0 {
-            draw_rectangle(-1000.0, -1000.0, W + 2000.0, H + 2000.0, with_alpha(BAD, self.hurt_flash * 0.2));
+            draw_rectangle(-1000.0, -1000.0, W + 2000.0, H + 2000.0, with_alpha(BAD, self.hurt_flash * 0.25));
         }
 
-        // side curtains outside the playfield
-        let curtain = Color::new(0.02, 0.025, 0.04, 1.0);
+        self.draw_hud();
+        scanlines(W, H);
+
+        // side curtains outside the playfield (the cabinet bezel)
+        let curtain = Color::new(0.02, 0.02, 0.03, 1.0);
         draw_rectangle(-2000.0, -2000.0, 2000.0, H + 4000.0, curtain);
         draw_rectangle(W, -2000.0, 2000.0, H + 4000.0, curtain);
-
-        self.draw_hud();
     }
 
     fn draw_walls(&self) {
@@ -2071,33 +2077,53 @@ impl Game {
                 x = hi;
             }
             segs.push((x, W, true, false));
-            let base = if w.maze { Color::new(0.42, 0.36, 0.3, 1.0) } else { CONCRETE };
+            let (face, mortar, light) = if w.maze {
+                (C_BROWN, C_DBROWN, Color::new(0.9, 0.55, 0.2, 1.0))
+            } else {
+                (C_GREY, C_DGREY, Color::new(0.78, 0.78, 0.85, 1.0))
+            };
+            let wy = snap(w.y);
+            let len = snap(w.len);
             for (x0, x1, stripe_l, stripe_r) in segs {
+                let (x0, x1) = (snap(x0), snap(x1));
                 if x1 - x0 < 1.0 {
                     continue;
                 }
-                draw_rectangle(x0, w.y, x1 - x0, w.len, CONCRETE_DARK);
-                draw_rectangle(x0 + 4.0, w.y + 4.0, x1 - x0 - 8.0, w.len - 8.0, base);
-                let mut yy = w.y + 40.0;
-                while yy < w.y + w.len - 10.0 {
-                    draw_line(x0 + 4.0, yy, x1 - 4.0, yy, 2.0, CONCRETE_DARK);
-                    yy += 40.0;
+                // bricks: 12-unit courses, staggered 24-unit bricks
+                draw_rectangle(x0, wy, x1 - x0, len, face);
+                let mut row = 0;
+                let mut yy = wy;
+                while yy < wy + len {
+                    draw_rectangle(x0, yy, x1 - x0, PX, mortar);
+                    draw_rectangle(x0, yy + PX, x1 - x0, PX, light);
+                    let off = if row % 2 == 0 { 0.0 } else { 12.0 };
+                    let mut xx = x0 + off;
+                    while xx < x1 {
+                        draw_rectangle(snap(xx), yy, PX, 12.0f32.min(wy + len - yy), mortar);
+                        xx += 24.0;
+                    }
+                    yy += 12.0;
+                    row += 1;
                 }
-                // heat glow, rising from the bottom face
+                draw_rectangle(x0, wy + len - PX, x1 - x0, PX, C_BLACK);
+                // heat glow, rising from the bottom face in hard colour bands
                 if w.heat > 0.02 {
                     let band = w.len * w.heat;
-                    let steps = 8;
+                    let steps = 6;
                     for k in 0..steps {
                         let t0 = k as f32 / steps as f32;
                         let hh = band / steps as f32;
-                        let y = w.y + w.len - band + t0 * band;
-                        let a = (0.15 + 0.7 * t0) * w.heat.sqrt();
-                        let col = Color::new(1.0, 0.25 + 0.55 * t0 * w.heat, 0.05 + 0.3 * t0 * w.heat, a);
-                        draw_rectangle(x0 + 2.0, y, x1 - x0 - 4.0, hh + 0.5, col);
+                        let y = snap(wy + len - band + t0 * band);
+                        let col = match (t0 * w.heat * 4.0) as i32 {
+                            0 => Color::new(0.6, 0.0, 0.05, 0.6),
+                            1 => Color::new(1.0, 0.13, 0.0, 0.7),
+                            2 => Color::new(1.0, 0.55, 0.0, 0.8),
+                            _ => Color::new(1.0, 0.9, 0.3, 0.85),
+                        };
+                        draw_rectangle(x0, y, x1 - x0, snap(hh) + PX, col);
                     }
-                    if w.heat > 0.85 {
-                        let flick = 0.5 + 0.5 * (self.time * 14.0 + x0).sin();
-                        draw_rectangle(x0, w.y - 3.0, x1 - x0, 4.0, Color::new(1.0, 0.8, 0.3, 0.5 + 0.4 * flick));
+                    if w.heat > 0.85 && ((self.time * 14.0) as i32) % 2 == 0 {
+                        draw_rectangle(x0, wy - PX * 2.0, x1 - x0, PX * 2.0, C_YELLOW);
                     }
                 }
                 // hazard stripes along gap edges
@@ -2105,13 +2131,13 @@ impl Game {
                     if !on_edge {
                         continue;
                     }
-                    let mut yy = w.y;
+                    let mut yy = wy;
                     let mut on = true;
-                    while yy < w.y + w.len {
-                        let hgt = 16.0f32.min(w.y + w.len - yy);
-                        draw_rectangle(sx, yy, 12.0, hgt, if on { GOLD } else { BLACK });
+                    while yy < wy + len {
+                        let hgt = 12.0f32.min(wy + len - yy);
+                        draw_rectangle(sx, yy, 12.0, hgt, if on { C_YELLOW } else { C_BLACK });
                         on = !on;
-                        yy += 16.0;
+                        yy += 12.0;
                     }
                 }
             }
@@ -2124,14 +2150,14 @@ impl Game {
                 GateOp::Add(v) => v.round() >= 0.0,
                 GateOp::Mul(_) => true,
             };
-            let base = if good { GOOD } else { BAD };
+            let base = if good { C_BLUE } else { C_RED };
             let fade = match g.used {
                 Some(true) => 0.15,
                 Some(false) => 0.35,
                 None => 1.0,
             };
-            let fill = if g.flash > 0.0 { 0.55 } else { 0.3 };
-            let (x0, y0) = (g.x - g.w / 2.0, g.y - GATE_H / 2.0);
+            let (x0, y0) = (snap(g.x - g.w / 2.0), snap(g.y - GATE_H / 2.0));
+            let gw = snap(g.w);
             if labels {
                 let label = match g.op {
                     GateOp::Add(v) => {
@@ -2140,33 +2166,39 @@ impl Game {
                     }
                     GateOp::Mul(m) => format!("x{m}"),
                 };
-                let tw = 22.0 + label.len() as f32 * 20.0;
-                draw_rectangle(g.x - tw / 2.0, g.y - 20.0, tw, 40.0, Color::new(0.0, 0.0, 0.0, 0.45 * fade));
-                self.text(&label, g.x, g.y + 14.0, 40.0, with_alpha(WHITE, fade), true);
+                let tw = Art::text_width(&label, 36.0) + 16.0;
+                draw_rectangle(snap(g.x - tw / 2.0), snap(g.y - 18.0), snap(tw), 36.0, Color::new(0.0, 0.0, 0.0, 0.7 * fade));
+                self.text(&label, g.x, g.y + 12.0, 36.0, with_alpha(C_WHITE, fade), true);
                 continue;
             }
-            draw_rectangle(x0, y0, g.w, GATE_H, with_alpha(base, fill * fade));
-            draw_rectangle_lines(x0, y0, g.w, GATE_H, 4.0, with_alpha(base, 0.95 * fade));
-            // posts
-            draw_rectangle(x0 - 4.0, y0 - 6.0, 8.0, GATE_H + 12.0, with_alpha(WHITE, 0.8 * fade));
-            draw_rectangle(x0 + g.w - 4.0, y0 - 6.0, 8.0, GATE_H + 12.0, with_alpha(WHITE, 0.8 * fade));
+            // dithered energy field: every other art row lit
+            let lit = if g.flash > 0.0 { 0.75 } else { 0.4 };
+            let mut yy = y0;
+            let mut row = 0;
+            while yy < y0 + GATE_H {
+                let a = if row % 2 == 0 { lit } else { lit * 0.45 };
+                draw_rectangle(x0, yy, gw, PX, with_alpha(base, a * fade));
+                yy += PX;
+                row += 1;
+            }
+            let t = PX * 2.0;
+            draw_rectangle(x0, y0, gw, t, with_alpha(base, fade));
+            draw_rectangle(x0, y0 + GATE_H - t, gw, t, with_alpha(base, fade));
+            // posts with a light cap
+            for px in [x0 - PX * 2.0, x0 + gw - PX * 2.0] {
+                draw_rectangle(px, y0 - PX * 3.0, PX * 4.0, GATE_H + PX * 6.0, with_alpha(C_GREY, fade));
+                draw_rectangle(px, y0 - PX * 3.0, PX * 4.0, PX * 2.0, with_alpha(C_WHITE, fade));
+            }
         }
     }
 
     fn draw_crates(&self) {
+        let a = art();
         for c in &self.crates {
-            let s = 50.0;
+            let s = 48.0;
             let special = matches!(c.perk, Perk::Missiles | Perk::SideGuns | Perk::Pierce);
-            let col = if c.flash > 0.0 {
-                WHITE
-            } else if special {
-                Color::new(0.35, 0.45, 0.6, 1.0)
-            } else {
-                Color::new(0.62, 0.42, 0.22, 1.0)
-            };
-            draw_rectangle(c.pos.x - s / 2.0, c.pos.y - s / 2.0, s, s, col);
-            draw_rectangle_lines(c.pos.x - s / 2.0, c.pos.y - s / 2.0, s, s, 4.0, Color::new(0.35, 0.22, 0.1, 1.0));
-            draw_line(c.pos.x - s / 2.0, c.pos.y - s / 2.0, c.pos.x + s / 2.0, c.pos.y + s / 2.0, 3.0, Color::new(0.35, 0.22, 0.1, 0.8));
+            let sp = if special { &a.crate_steel } else { &a.crate_wood };
+            spr(sp, c.pos.x, c.pos.y, 1.0, c.flash > 0.0, WHITE);
             let label = match c.perk {
                 Perk::Weapon => "GUN".to_string(),
                 Perk::Rate => "RATE".to_string(),
@@ -2175,76 +2207,65 @@ impl Game {
                 Perk::SideGuns => "SIDE GUN".to_string(),
                 Perk::Pierce => "PIERCE".to_string(),
             };
-            self.text(&label, c.pos.x, c.pos.y - s / 2.0 - 8.0, 20.0, GOLD, true);
+            self.text(&label, c.pos.x, c.pos.y - s / 2.0 - 6.0, 20.0, C_YELLOW, true);
             let frac = (c.hp / c.max_hp).clamp(0.0, 1.0);
-            draw_rectangle(c.pos.x - s / 2.0, c.pos.y + s / 2.0 + 4.0, s, 5.0, Color::new(0.0, 0.0, 0.0, 0.5));
-            draw_rectangle(c.pos.x - s / 2.0, c.pos.y + s / 2.0 + 4.0, s * frac, 5.0, GOLD);
-            self.text(&format!("{}", c.hp.ceil() as i64), c.pos.x, c.pos.y + 8.0, 20.0, WHITE, true);
+            let (bx, by) = (snap(c.pos.x - s / 2.0), snap(c.pos.y + s / 2.0 + 4.0));
+            draw_rectangle(bx, by, s, PX * 2.0, C_BLACK);
+            draw_rectangle(bx, by, snap(s * frac), PX * 2.0, C_YELLOW);
+            let hp = fmt_score(c.hp.ceil().max(0.0) as u64);
+            draw_rectangle(snap(c.pos.x - Art::text_width(&hp, 20.0) / 2.0 - PX), snap(c.pos.y - 9.0), snap(Art::text_width(&hp, 20.0)) + PX * 2.0, 18.0, Color::new(0.0, 0.0, 0.0, 0.7));
+            self.text(&hp, c.pos.x, c.pos.y + 7.0, 20.0, C_WHITE, true);
         }
     }
 
     fn draw_enemies(&self) {
-        let dark = Color::new(0.4, 0.05, 0.1, 1.0);
-        let red = Color::new(0.85, 0.18, 0.25, 1.0);
+        let a = art();
         for e in &self.enemies {
-            let (x, y, r) = (e.pos.x, e.pos.y, e.r);
+            let (x, y) = (e.pos.x, e.pos.y);
             let flash = e.flash > 0.0;
-            let step = (e.t * 10.0 + e.phase).sin() * 1.5;
+            let frame = (((e.t * 6.0 + e.phase) as i32) & 1) as usize;
             match e.kind {
-                Kind::Grunt => {
-                    draw_circle(x, y + 1.5, r, dark);
-                    draw_circle(x, y, r - 2.0, if flash { WHITE } else { red });
-                    draw_rectangle(x - 4.5, y + 1.0 + step, 3.0, 3.0, WHITE);
-                    draw_rectangle(x + 1.5, y + 1.0 - step, 3.0, 3.0, WHITE);
-                }
-                Kind::Runner => {
-                    let c = if flash { WHITE } else { Color::new(1.0, 0.55, 0.15, 1.0) };
-                    draw_triangle(vec2(x - r, y - r), vec2(x + r, y - r), vec2(x, y + r * 1.4), c);
-                }
+                Kind::Grunt => spr(&a.grunt[frame], x, y, 1.0, flash, WHITE),
+                Kind::Runner => spr(&a.runner[frame], x, y, 1.0, flash, WHITE),
                 Kind::Brute => {
-                    let c = if flash { WHITE } else { Color::new(0.55, 0.3, 0.85, 1.0) };
-                    draw_rectangle(x - r, y - r, r * 2.0, r * 2.0, Color::new(0.25, 0.1, 0.4, 1.0));
-                    draw_rectangle(x - r + 4.0, y - r + 3.0, r * 2.0 - 8.0, r * 2.0 - 8.0, c);
-                    draw_rectangle(x - 12.0, y + 2.0, 7.0, 5.0, GOLD);
-                    draw_rectangle(x + 5.0, y + 2.0, 7.0, 5.0, GOLD);
+                    spr(&a.brute, x, y, 1.0, flash, WHITE);
+                    let r = e.r;
                     let frac = (e.hp / e.max_hp).clamp(0.0, 1.0);
-                    draw_rectangle(x - r, y - r - 9.0, r * 2.0, 4.0, Color::new(0.0, 0.0, 0.0, 0.6));
-                    draw_rectangle(x - r, y - r - 9.0, r * 2.0 * frac, 4.0, BAD);
+                    let (bx, by) = (snap(x - r), snap(y - r - 8.0));
+                    draw_rectangle(bx, by, r * 2.0, PX * 2.0, C_BLACK);
+                    draw_rectangle(bx, by, snap(r * 2.0 * frac), PX * 2.0, C_RED);
                 }
                 Kind::Boss => {
-                    let c = if flash { WHITE } else { Color::new(0.75, 0.1, 0.2, 1.0) };
-                    let rot = e.t * 20.0;
-                    draw_poly(x, y, 6, r + 8.0, rot, Color::new(0.3, 0.02, 0.06, 1.0));
-                    draw_poly(x, y, 6, r, rot, c);
-                    draw_poly(x, y, 6, r * 0.55, -rot * 1.5, Color::new(0.35, 0.03, 0.08, 1.0));
-                    draw_circle(x, y, r * 0.25, GOLD);
+                    let f = (((e.t * 4.0) as i32) & 1) as usize;
+                    spr(&a.boss[f], x, y, 1.0, flash, WHITE);
                 }
             }
         }
     }
 
     fn draw_squad(&self) {
+        let a = art();
         let n = (self.squad as usize).min(MAX_VISIBLE);
         let mut pts: Vec<Vec2> = formation(n, self.cur_hw).collect();
         pts.sort_by(|a, b| a.y.partial_cmp(&b.y).unwrap());
-        let bob = self.time * 12.0;
         for (i, p) in pts.iter().enumerate() {
             let x = self.x + p.x;
-            let y = SQUAD_Y + p.y + ((bob + i as f32).sin() * 1.2);
-            draw_ellipse(x, y + 7.0, 6.0, 2.5, 0.0, Color::new(0.0, 0.0, 0.0, 0.35));
-            draw_rectangle(x - 4.5, y - 6.0, 9.0, 12.0, SOLDIER_DARK);
-            draw_rectangle(x - 3.5, y - 5.0, 7.0, 9.0, SOLDIER);
-            draw_circle(x, y - 9.0, 4.0, SKIN);
-            draw_rectangle(x - 4.5, y - 13.5, 9.0, 3.5, SOLDIER_DARK);
-            draw_line(x + 3.5, y - 3.0, x + 3.5, y - 16.0, 2.0, Color::new(0.2, 0.2, 0.25, 1.0));
+            let y = SQUAD_Y + p.y;
+            let frame = (((self.time * 8.0) as usize) + i) & 1;
+            draw_rectangle(snap(x - 6.0), snap(y + 8.0), 12.0, PX, Color::new(0.0, 0.0, 0.0, 0.5));
+            spr(&a.soldier[frame], x, y, 1.0, false, WHITE);
         }
         // count badge
         let label = format!("{}", self.squad);
-        let bw = 22.0 + label.len() as f32 * 14.0;
-        let by = (SQUAD_Y + squad_half_h(self.squad, self.cur_hw) - 4.0).min(H - 36.0);
-        draw_rectangle(self.x - bw / 2.0, by, bw, 32.0, Color::new(0.0, 0.0, 0.0, 0.6));
-        draw_rectangle_lines(self.x - bw / 2.0, by, bw, 32.0, 2.0, SOLDIER);
-        self.text(&label, self.x, by + 25.0, 28.0, WHITE, true);
+        let bw = snap(Art::text_width(&label, 28.0) + 20.0);
+        let by = snap((SQUAD_Y + squad_half_h(self.squad, self.cur_hw) - 4.0).min(H - 36.0));
+        let bx = snap(self.x - bw / 2.0);
+        draw_rectangle(bx, by, bw, 32.0, C_BLACK);
+        draw_rectangle(bx, by, bw, PX, C_GREEN);
+        draw_rectangle(bx, by + 32.0 - PX, bw, PX, C_GREEN);
+        draw_rectangle(bx, by, PX, 32.0, C_GREEN);
+        draw_rectangle(bx + bw - PX, by, PX, 32.0, C_GREEN);
+        self.text(&label, self.x, by + 24.0, 28.0, C_WHITE, true);
     }
 
     fn draw_hud(&self) {
@@ -2252,14 +2273,8 @@ impl Game {
         draw_rectangle(0.0, 0.0, W, 62.0, Color::new(0.0, 0.0, 0.0, 0.5));
         self.text(&format!("LV {}", self.level), 16.0, 40.0, 30.0, WHITE, false);
         self.text(&fmt_score(self.score), W / 2.0, 40.0, 32.0, GOLD, true);
-        self.text(
-            &format!("GUN {}  RATE {:.1}", self.weapon, self.rate),
-            W - 16.0 - measure_text("GUN 6  RATE 12.0", None, 20, 1.0).width,
-            38.0,
-            20.0,
-            dim,
-            false,
-        );
+        let guns = format!("GUN {}  RATE {:.1}", self.weapon, self.rate);
+        self.text(&guns, W - 12.0 - Art::text_width(&guns, 20.0), 32.0, 20.0, dim, false);
         let mut specials = vec![];
         if self.missile_lv > 0 {
             specials.push(format!("MSL {}", self.missile_lv));
@@ -2271,7 +2286,8 @@ impl Game {
             specials.push(format!("PRC {}", self.pierce_lv));
         }
         if !specials.is_empty() {
-            self.text(&specials.join("  "), W - 16.0 - measure_text("GUN 6  RATE 12.0", None, 20, 1.0).width, 56.0, 15.0, GOLD, false);
+            let sp = specials.join(" ");
+            self.text(&sp, W - 12.0 - Art::text_width(&sp, 15.0), 54.0, 15.0, GOLD, false);
         }
         // progress to boss
         let prog = (self.level_t / LEVEL_LEN).clamp(0.0, 1.0);
@@ -2285,14 +2301,17 @@ impl Game {
             for k in 1..8 {
                 let tx = 30.0 + (W - 60.0) * k as f32 / 8.0;
                 let col = if (k as f32) / 8.0 < frac { GOLD } else { Color::new(1.0, 1.0, 1.0, 0.25) };
-                draw_line(tx, 78.0, tx, 104.0, 2.0, col);
+                draw_rectangle(snap(tx), 78.0, PX, 26.0, col);
             }
             draw_rectangle_lines(30.0, 78.0, W - 60.0, 26.0, 2.0, WHITE);
             self.text("BOSS", 40.0, 98.0, 18.0, WHITE, false);
             let hp = format!("{} / {}", fmt_num(b.hp as f64), fmt_num(b.max_hp as f64));
             self.text(&hp, W / 2.0, 98.0, 20.0, WHITE, true);
             // and on the boss itself
-            self.text(&fmt_num(b.hp as f64), b.pos.x, b.pos.y + 8.0, 24.0, WHITE, true);
+            let bhp = fmt_num(b.hp as f64);
+            let tw = Art::text_width(&bhp, 24.0);
+            draw_rectangle(snap(b.pos.x - tw / 2.0 - 4.0), snap(b.pos.y + 46.0), snap(tw + 8.0), 22.0, C_BLACK);
+            self.text(&bhp, b.pos.x, b.pos.y + 64.0, 24.0, WHITE, true);
         }
 
         let panel = |g: &Game, title: &str, title_col: Color, lines: &[(&str, f32, Color)]| {
