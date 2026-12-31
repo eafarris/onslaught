@@ -1,5 +1,5 @@
-// Onslaught offline cache, build 6c9861a41454
-const CACHE = "onslaught-6c9861a41454";
+// Onslaught offline cache, build aa5b04c59b00
+const CACHE = "onslaught-aa5b04c59b00";
 const FILES = ["./", "index.html", "onslaught.html"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

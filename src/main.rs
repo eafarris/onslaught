@@ -482,6 +482,11 @@ impl Game {
     }
 
     /// Theoretical damage per second of the whole squad.
+    /// Damage that heats a wall fully: about one second of the whole army's fire.
+    fn heat_full(&self) -> f32 {
+        (self.est_dps() * 1.0).max(1.0)
+    }
+
     fn est_dps(&self) -> f32 {
         let specials = 1.0
             + 0.3 * self.missile_lv as f32
@@ -1078,6 +1083,9 @@ impl Game {
                     self.slim_acc -= n as f32;
                     self.squad -= n;
                     self.loss[3] += n;
+                    // soldiers ground against the concrete heat it up
+                    let w = &mut self.walls[i];
+                    w.heat = (w.heat + n as f32 * 0.012).min(1.0);
                     self.slim_shown += n;
                     let side = if gen_range(0, 2) == 0 { lo } else { hi };
                     self.burst(vec2(side, SQUAD_Y - gen_range(0.0, 30.0)), SOLDIER, n.min(6) as usize, 150.0);
@@ -1768,8 +1776,7 @@ impl Game {
         let bigs: Vec<usize> = (0..self.enemies.len()).filter(|&i| self.enemies[i].r > 12.0).collect();
         let k = self.shooters.max(1) as f32;
         let gate_step = (0.35f32).max(self.gate_scale() * 0.006) / k;
-        // about 2.5 s of the whole army's fire soaking into concrete heats it fully
-        let heat_full = (self.est_dps() * 2.5).max(1.0);
+        let heat_full = self.heat_full();
         let mut i = 0;
         while i < self.bullets.len() {
             let (bp, dmg, last) = (self.bullets[i].pos, self.bullets[i].dmg, self.bullets[i].last);
@@ -1869,7 +1876,7 @@ impl Game {
 
     fn update_missiles(&mut self, dt: f32) {
         let mut booms: Vec<(Vec2, f32, f32)> = vec![];
-        let mut fizzles: Vec<Vec2> = vec![];
+        let mut fizzles: Vec<(Vec2, usize, f32)> = vec![];
         for m in &mut self.missiles {
             m.life -= dt;
             if let Some(t) = self.enemies.iter().find(|e| e.id == m.target && e.hp > 0.0) {
@@ -1884,9 +1891,9 @@ impl Game {
                 .enemies
                 .iter()
                 .any(|e| e.hp > 0.0 && m.pos.distance_squared(e.pos) < (e.r + 6.0).powi(2));
-            if self.walls.iter().any(|w| w.spans(m.pos.y, 0.0) && w.solid_at(m.pos.x)) {
-                // flew into concrete: it fizzles harmlessly against the wall
-                fizzles.push(m.pos);
+            if let Some(wi) = self.walls.iter().position(|w| w.spans(m.pos.y, 0.0) && w.solid_at(m.pos.x)) {
+                // flew into concrete: no damage to the horde, but it heats the wall fast
+                fizzles.push((m.pos, wi, m.dmg));
                 m.life = -1.0;
             } else if contact || m.life <= 0.0 || m.pos.y < 70.0 {
                 booms.push((m.pos, m.radius, m.dmg));
@@ -1904,8 +1911,11 @@ impl Game {
             }
         }
         self.missiles.retain(|m| m.life > 0.0);
-        for pos in fizzles {
-            self.burst(pos, CONCRETE, 8, 160.0);
+        let heat_full = self.heat_full();
+        for (pos, wi, dmg) in fizzles {
+            let w = &mut self.walls[wi];
+            w.heat = (w.heat + (4.0 * dmg / heat_full).max(0.06)).min(1.0);
+            self.burst(pos, C_ORANGE, 10, 180.0);
         }
         for (pos, radius, dmg) in booms {
             for e in &mut self.enemies {
