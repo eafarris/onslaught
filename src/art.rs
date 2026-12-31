@@ -338,10 +338,15 @@ pub struct Art {
     font: Font,
 }
 
-/// Midnight Letters by GGBotNet, SIL Open Font License 1.1 (fonts/MidnightLetters-OFL.txt).
-const FONT_TTF: &[u8] = include_bytes!("../fonts/MidnightLetters-Regular.ttf");
-/// The font is wide; draw it at this fraction of the nominal size.
-const FONT_K: f32 = 0.8;
+/// "Px437 Sigma RM 8x8" from VileR's Ultimate Oldschool PC Font Pack
+/// (int10h.org), CC BY-SA 4.0 (fonts/Sigma-CC-BY-SA-4.0.txt).
+const FONT_TTF: &[u8] = include_bytes!("../fonts/Px437_Sigma_RM_8x8.ttf");
+/// Em size as a fraction of the nominal text size (each glyph is one em wide).
+const FONT_K: f32 = 0.7;
+/// The font is an 8x8 pixel grid; its em is 8 font pixels.
+const FONT_GRID: f32 = 8.0;
+/// Text never runs wider than this (the playfield is 600 wide).
+const MAX_TEXT_W: f32 = 580.0;
 
 thread_local! {
     static ART: Cell<Option<&'static Art>> = const { Cell::new(None) };
@@ -358,11 +363,21 @@ fn arcade(s: &str) -> String {
     s.chars().map(|c| if c == 'x' { c } else { c.to_ascii_uppercase() }).collect()
 }
 
-fn font_params(size: f32) -> (u16, f32) {
+/// Font size in device pixels and the scale back to playfield units. The
+/// device size is a multiple of 8 so every font pixel covers whole screen
+/// pixels (crisp, no smearing); lines too wide for the field step down.
+fn font_layout(font: &Font, s: &str, size: f32) -> (u16, f32, f32) {
     let k = TEXT_K.with(|c| c.get());
-    let px = size * FONT_K;
-    let fs = (px * k).round().clamp(1.0, 400.0) as u16;
-    (fs, px / fs as f32)
+    let mut dev = ((size * FONT_K * k) / FONT_GRID).round().max(1.0) * FONT_GRID;
+    loop {
+        let fs = dev.min(800.0) as u16;
+        let sc = 1.0 / k;
+        let w = measure_text(s, Some(font), fs, sc).width;
+        if w <= MAX_TEXT_W || dev <= FONT_GRID {
+            return (fs, sc, w);
+        }
+        dev -= FONT_GRID;
+    }
 }
 
 /// The game's art, built once (needs the GL context, so call after startup).
@@ -379,7 +394,8 @@ pub fn art() -> &'static Art {
 
 impl Art {
     fn build() -> Art {
-        let font = load_ttf_font_from_bytes(FONT_TTF).expect("bundled font");
+        let mut font = load_ttf_font_from_bytes(FONT_TTF).expect("bundled font");
+        font.set_filter(FilterMode::Nearest);
         Art {
             soldier: [sprite_from_rows(&SOLDIER_A), sprite_from_rows(&SOLDIER_B)],
             grunt: [sprite_from_rows(&GRUNT_A), sprite_from_rows(&GRUNT_B)],
@@ -395,15 +411,14 @@ impl Art {
     }
 
     pub fn text_width(s: &str, size: f32) -> f32 {
-        let (fs, sc) = font_params(size);
-        measure_text(&arcade(s), Some(&art().font), fs, sc).width
+        font_layout(&art().font, &arcade(s), size).2
     }
 
     /// Draw text with its baseline at y (like draw_text).
     pub fn text(&self, s: &str, x: f32, y: f32, size: f32, color: Color, center: bool) {
         let s = arcade(s);
-        let (fs, sc) = font_params(size);
-        let x = if center { x - measure_text(&s, Some(&self.font), fs, sc).width / 2.0 } else { x };
+        let (fs, sc, w) = font_layout(&self.font, &s, size);
+        let x = if center { x - w / 2.0 } else { x };
         draw_text_ex(
             &s,
             x,

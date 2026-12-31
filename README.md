@@ -18,5 +18,6 @@ Commit and push `docs/` to publish: GitHub Pages serves main:/docs.
 
 ## Credits
 
-Font: [Midnight Letters](https://ggbot.net) by GGBotNet, licensed under the
-SIL Open Font License 1.1 (see `fonts/MidnightLetters-OFL.txt`).
+Font: "Px437 Sigma RM 8x8" from [The Ultimate Oldschool PC Font Pack](https://int10h.org/oldschool-pc-fonts/)
+by VileR, licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
+(see `fonts/Sigma-CC-BY-SA-4.0.txt`). Used unmodified.
