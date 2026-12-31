@@ -295,7 +295,6 @@ enum Pattern {
 enum State {
     Title,
     Playing,
-    Cleared(f32),
     Over(f32),
 }
 
@@ -322,6 +321,8 @@ struct Game {
     shots: Vec<Shot>,
     drops: Vec<Loot>,
     boss_base: i32, // squad size when the boss arrived; scales its rewards
+    banner_t: f32,  // time left on the "LEVEL N" banner
+    banner_bonus: u64,
     gates: Vec<Gate>,
     walls: Vec<Wall>,
     crates: Vec<Crate>,
@@ -425,6 +426,8 @@ impl Game {
             shots: vec![],
             drops: vec![],
             boss_base: 0,
+            banner_t: 0.0,
+            banner_bonus: 0,
             gates: vec![],
             walls: vec![],
             crates: vec![],
@@ -974,25 +977,11 @@ impl Game {
                     self.reset();
                 }
             }
-            State::Cleared(t) => {
-                let t = t + dt;
-                self.state = State::Cleared(t);
-                if t > 3.0 {
-                    self.level += 1;
-                    self.level_t = 0.0;
-                    self.boss_spawned = false;
-                    self.gate_cd = 2.0;
-                    self.crate_cd = 5.0;
-                    self.wall_cd = 9.0;
-                    self.surge_cd = 15.0;
-                    self.budget = 0.0;
-                    self.state = State::Playing;
-                }
-            }
             State::Playing => {}
         }
+        self.banner_t = (self.banner_t - dt).max(0.0);
 
-        let active = matches!(self.state, State::Playing | State::Cleared(_));
+        let active = self.state == State::Playing;
         if active {
             self.input(dt);
             self.fire(dt);
@@ -1303,17 +1292,20 @@ impl Game {
             self.hurt(contact, contact >= 3);
         }
 
+        // Boss down: the next level starts at once. The rest of the horde,
+        // the boss's falling rewards and its shots in flight all stay put.
         if self.boss_spawned && self.state == State::Playing && !self.boss_alive() {
             let bonus = 500 * self.level as u64;
             self.score += bonus;
-            self.state = State::Cleared(0.0);
-            self.shots.clear();
-            self.drops.clear();
-            for e in std::mem::take(&mut self.enemies) {
-                self.burst(e.pos, BAD, 3, 160.0);
-                self.score += e.max_hp.ceil() as u64;
-            }
-            self.floater(vec2(W / 2.0, 520.0), &format!("+{bonus}"), GOLD, 36.0);
+            self.level += 1;
+            self.level_t = 0.0;
+            self.boss_spawned = false;
+            self.gate_cd = self.gate_cd.min(2.0);
+            self.crate_cd = 5.0;
+            self.wall_cd = 9.0;
+            self.surge_cd = 15.0;
+            self.banner_t = 3.0;
+            self.banner_bonus = bonus;
         }
 
         // --- crates ---
@@ -2359,11 +2351,19 @@ impl Game {
                     ],
                 )
             }
-            State::Cleared(_) => {
-                self.text(&format!("LEVEL {} CLEAR", self.level), W / 2.0, 440.0, 56.0, GOLD, true);
-                self.text("Get ready...", W / 2.0, 480.0, 26.0, dim, true);
+            State::Playing => {
+                if self.banner_t > 0.0 {
+                    // blink like an arcade attract message for the last second
+                    let show = self.banner_t > 1.0 || ((self.banner_t * 8.0) as i32) % 2 == 0;
+                    if show {
+                        let y = 430.0;
+                        draw_rectangle(0.0, snap(y - 58.0), W, 96.0, Color::new(0.0, 0.0, 0.0, 0.55));
+                        self.text(&format!("LEVEL {}", self.level), W / 2.0, y, 56.0, GOLD, true);
+                        let sub = format!("BOSS DOWN  +{}", fmt_score(self.banner_bonus));
+                        self.text(&sub, W / 2.0, y + 28.0, 20.0, C_WHITE, true);
+                    }
+                }
             }
-            State::Playing => {}
         }
     }
 }
@@ -2447,6 +2447,7 @@ async fn main() {
     //   ONSLAUGHT_SHOT=path.png  play ~N seconds with the autopilot, save a screenshot
     //   ONSLAUGHT_SIM=seconds    run the autopilot headless-fast and print director stats
     //   ONSLAUGHT_SCREEN=title|over  with ONSLAUGHT_SHOT, capture that screen
+    //   ONSLAUGHT_UNTIL_LEVEL=n  stop shortly after level n starts
     #[cfg(not(target_arch = "wasm32"))]
     {
         let shot = std::env::var("ONSLAUGHT_SHOT").ok();
@@ -2464,7 +2465,18 @@ async fn main() {
             let dt = 1.0 / 60.0;
             let mut t = 0.0;
             let mut next_log = 0.0;
+            // ONSLAUGHT_UNTIL_LEVEL=n: stop shortly after level n begins
+            let until: Option<u32> = std::env::var("ONSLAUGHT_UNTIL_LEVEL").ok().and_then(|s| s.parse().ok());
+            let mut until_t: Option<f32> = None;
             while t < total {
+                if let Some(n) = until {
+                    if game.level >= n && until_t.is_none() {
+                        until_t = Some(t + 0.6);
+                    }
+                    if until_t.is_some_and(|u| t >= u) {
+                        break;
+                    }
+                }
                 if matches!(game.state, State::Over(_)) {
                     if sim.is_some() {
                         println!("{t:6.1}s  OVERRUN at level {} score {}  losses contact/gate/crash/slim/boss {:?}", game.level, game.score, game.loss);
