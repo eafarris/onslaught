@@ -25,6 +25,9 @@ const MAX_VISIBLE: usize = 110;
 const MAX_SQUAD: i32 = 5000;
 const START_SQUAD: i32 = 20;
 const MAX_ENEMIES: usize = 520;
+const BOSS_MAX_Y: f32 = 560.0; // the boss never creeps lower than this
+const BOSS_MIN_Y: f32 = 200.0; // missiles can't push it back above this
+const BOSS_WARN: f32 = 0.5; // seconds of warning flash before a volley
 const SMALL_GAP_HW: f32 = 70.0; // openings narrower than 140 count as small
 const LOAD_BASE: f32 = 2.2; // seconds of effective fire the horde on screen should represent
 const MAX_PARTICLES: usize = 1600;
@@ -1473,17 +1476,20 @@ impl Game {
                 if e.pos.y < 200.0 {
                     e.pos.y += e.speed * dt;
                 } else {
-                    e.pos.y += 4.0 * dt;
+                    // creeps down in long fights, but never closer than BOSS_MAX_Y
+                    e.pos.y = (e.pos.y + 4.0 * dt).min(BOSS_MAX_Y);
                     e.pos.x = W / 2.0 + (e.t * 0.6).sin() * 190.0;
                     e.cd -= dt;
                     if e.cd <= 0.0 && active {
                         e.cd = (1.8 - 0.08 * self.level as f32).max(0.8);
+                        // a tight volley at where the squad is now: sidestep after
+                        // the warning flash and most of it misses
                         let dir = (target - e.pos).normalize_or_zero();
                         for i in -2..=2 {
-                            let a = i as f32 * 0.18;
+                            let a = i as f32 * 0.07;
                             let (s, c) = a.sin_cos();
                             let v = vec2(dir.x * c - dir.y * s, dir.x * s + dir.y * c);
-                            new_shots.push(Shot { pos: e.pos + v * 60.0, vel: v * 300.0 });
+                            new_shots.push(Shot { pos: e.pos + v * 60.0, vel: v * 280.0 });
                         }
                     }
                     e.summon_cd -= dt;
@@ -1877,6 +1883,7 @@ impl Game {
     fn update_missiles(&mut self, dt: f32) {
         let mut booms: Vec<(Vec2, f32, f32)> = vec![];
         let mut fizzles: Vec<(Vec2, usize, f32)> = vec![];
+        let mut boss_pushes = 0;
         for m in &mut self.missiles {
             m.life -= dt;
             if let Some(t) = self.enemies.iter().find(|e| e.id == m.target && e.hp > 0.0) {
@@ -1887,10 +1894,14 @@ impl Game {
                 m.target = 0;
             }
             m.pos += m.vel * dt;
-            let contact = self
+            let hit = self
                 .enemies
                 .iter()
-                .any(|e| e.hp > 0.0 && m.pos.distance_squared(e.pos) < (e.r + 6.0).powi(2));
+                .find(|e| e.hp > 0.0 && m.pos.distance_squared(e.pos) < (e.r + 6.0).powi(2));
+            let contact = hit.is_some();
+            if hit.is_some_and(|e| e.kind == Kind::Boss) {
+                boss_pushes += 1;
+            }
             if let Some(wi) = self.walls.iter().position(|w| w.spans(m.pos.y, 0.0) && w.solid_at(m.pos.x)) {
                 // flew into concrete: no damage to the horde, but it heats the wall fast
                 fizzles.push((m.pos, wi, m.dmg));
@@ -1911,6 +1922,13 @@ impl Game {
             }
         }
         self.missiles.retain(|m| m.life > 0.0);
+        // Missiles can't hurt the boss, but ones that run into it knock it
+        // back up the screen, buying room to get under it.
+        if boss_pushes > 0 {
+            if let Some(b) = self.enemies.iter_mut().find(|e| e.kind == Kind::Boss) {
+                b.pos.y = (b.pos.y - 5.0 * boss_pushes as f32).max(BOSS_MIN_Y.min(b.pos.y));
+            }
+        }
         let heat_full = self.heat_full();
         for (pos, wi, dmg) in fizzles {
             let w = &mut self.walls[wi];
@@ -2240,7 +2258,9 @@ impl Game {
                 }
                 Kind::Boss => {
                     let f = (((e.t * 4.0) as i32) & 1) as usize;
-                    spr(&a.boss[f], x, y, 1.0, flash, WHITE);
+                    // blinks white just before a volley: time to sidestep
+                    let warn = e.pos.y >= 200.0 && e.cd < BOSS_WARN && ((e.cd * 16.0) as i32) % 2 == 0;
+                    spr(&a.boss[f], x, y, 1.0, flash || warn, WHITE);
                 }
             }
         }
